@@ -1,0 +1,21 @@
+# 只提交页面实际用到的库文件，其余 node_modules 不上传
+node_modules/*
+!node_modules/three/
+node_modules/three/*
+!node_modules/three/build/
+node_modules/three/build/*
+!node_modules/three/build/three.module.js
+!node_modules/three/examples/
+node_modules/three/examples/*
+!node_modules/three/examples/jsm/
+node_modules/three/examples/jsm/*
+!node_modules/three/examples/jsm/postprocessing/
+!node_modules/three/examples/jsm/shaders/
+!node_modules/@mediapipe/
+node_modules/@mediapipe/*
+!node_modules/@mediapipe/tasks-vision/
+node_modules/@mediapipe/tasks-vision/*
+!node_modules/@mediapipe/tasks-vision/vision_bundle.mjs
+!node_modules/@mediapipe/tasks-vision/wasm/
+__pycache__/
+*.bak
