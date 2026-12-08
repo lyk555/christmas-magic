@@ -48,7 +48,8 @@ function ready(key, sec) {
  * ============================================================ */
 const canvas = $('#scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const TOUCH = matchMedia('(pointer:coarse)').matches;   // 手机 / 平板
+renderer.setPixelRatio(Math.min(devicePixelRatio, TOUCH ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
 const PR = renderer.getPixelRatio();
 
@@ -327,7 +328,7 @@ $('#file').onchange = async (e) => {
   e.target.value = ''; savePhotos(); await rebuildPhotos();
   if (full) toast(`最多放 ${MAX_PHOTOS} 张照片`); else if (S.mode !== 'idle') toast('🖼️ 照片已经<b>挂上树</b>了');
 };
-$('#btnPhotos').onclick = () => $('#photoPanel').classList.toggle('hide');
+$('#btnPhotos').onclick = () => { $('#photoPanel').classList.toggle('hide'); if (innerWidth <= 720) $('#help').classList.add('hide'); };
 const _pw = new THREE.Vector3(), _pn = new THREE.Vector3();
 function updatePhotos(dt, t) {
   photoLayer.rotation.copy(treeGroup.rotation); photoLayer.scale.copy(treeGroup.scale); photoLayer.updateMatrixWorld();
@@ -648,7 +649,7 @@ function updateHint() {
     else if (S.gesture === 'point') h = '上下挥动食指弹奏音符 🎵';
     else h = '';
   } else if (S.mode === 'mouse') {
-    h = '拖拽旋转 · 单击放烟花 · 空格聚合/散开 · H / S / G / C 试试';
+    h = TOUCH ? '拖动旋转 · 双指缩放 · 点一下放烟花 · 双击聚合/散开' : '拖拽旋转 · 单击放烟花 · 空格聚合/散开 · H / S / G / C 试试';
   }
   const el = $('#hint');
   if (el.textContent !== h) el.textContent = h;
@@ -693,18 +694,31 @@ function startCountdown() {
   S.countdown = 3.0; S.countShown = 0;
   const cam = S.mode === 'camera' && video.videoWidth > 0;
   $('#finder').classList.toggle('show', cam);
-  toast(cam ? '📸 看右边的取景框，摆好姿势' : '📸 准备拍照');
+  toast(cam ? '📸 看取景框，摆好姿势' : '📸 准备拍照');
 }
 function showCount(n) {
   const el = $('#countdown span');
   el.textContent = n; el.classList.remove('go'); void el.offsetWidth; el.classList.add('go');
   sfx.beep(n === 1 ? 1320 : 880);
 }
+let photoFile = null;
 function openPhoto(url) {
   $('#photoImg').src = url; $('#photoSave').href = url;
+  photoFile = null;
+  try {
+    const bin = atob(url.split(',')[1]), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    photoFile = new File([u8], 'merry-christmas-2026.jpg', { type: 'image/jpeg' });
+  } catch {}
   $('#photo').classList.add('show'); S.photoOpen = true; S.openHeld = 0;
 }
 function closePhoto() { $('#photo').classList.remove('show'); S.photoOpen = false; }
+// 手机上“保存照片”走系统分享面板（可以存进相册）；不支持时退回普通下载，或长按图片保存
+$('#photoSave').addEventListener('click', (e) => {
+  if (!TOUCH || !photoFile || !navigator.canShare?.({ files: [photoFile] })) return;
+  e.preventDefault();
+  navigator.share({ files: [photoFile] }).catch(() => {});
+});
 $('#photoClose').onclick = closePhoto;
 $('#photoRetake').onclick = () => { closePhoto(); S.cd.photo = 0; startCountdown(); };
 
@@ -790,12 +804,18 @@ let videoTex = null, bgPlane = null;
 
 function setStatus(msg, err) { const el = $('#status'); el.textContent = msg; el.classList.toggle('err', !!err); }
 
+function fitPreview() {
+  const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return;
+  preview.width = 320; preview.height = Math.round(320 * vh / vw);
+  preview.style.aspectRatio = vw + ' / ' + vh; preview.style.height = 'auto';
+}
 async function startCamera() {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器不支持摄像头（请用 Chrome / Edge，并通过 localhost 打开）');
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error(TOUCH ? '这个浏览器不让网页用摄像头，请点右上角选择“在浏览器中打开”，或先用触屏体验' : '当前浏览器不支持摄像头（请用 Chrome / Edge，并通过 https 或 localhost 打开）');
   setStatus('正在请求摄像头权限…');
   const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false });
   video.srcObject = stream;
   await video.play();
+  fitPreview(); video.addEventListener('resize', fitPreview);
   setStatus('正在加载 AI 模型（手势 + 表情，约 11 MB）…');
   const { FilesetResolver, HandLandmarker, FaceLandmarker } = await import('@mediapipe/tasks-vision');
   const fileset = await FilesetResolver.forVisionTasks(new URL('./node_modules/@mediapipe/tasks-vision/wasm', location.href).href);
@@ -833,7 +853,8 @@ function sizeBg() {
 }
 
 function classify(lm) {
-  const d = (a, b) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y);
+  const va = (video.videoWidth || 4) / (video.videoHeight || 3);   // 归一化坐标按画面宽高比还原，竖屏横屏判定一致
+  const d = (a, b) => Math.hypot((lm[a].x - lm[b].x) * va, lm[a].y - lm[b].y);
   const size = d(0, 9) || 1e-3;
   const ext = (tip, pip) => d(tip, 0) > d(pip, 0) * 1.12;
   const idx = ext(8, 6), mid = ext(12, 10), rng = ext(16, 14), pky = ext(20, 18);
@@ -1022,12 +1043,25 @@ function updateInteractions(dt, t) {
 /* ============================================================
  * 鼠标 / 键盘
  * ============================================================ */
-let drag = null;
-canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; try { canvas.setPointerCapture(e.pointerId); } catch {} });
+let drag = null, pinch = 0, lastTap = 0, lastPointerType = 'mouse';
+const pts = new Map();   // 当前按在屏幕上的手指
+const pinchDist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+canvas.addEventListener('pointerdown', (e) => {
+  lastPointerType = e.pointerType;
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, moved: 0 };
+  else if (pts.size === 2) { pinch = pinchDist(); if (drag) drag.moved = 99; }   // 双指是缩放，不算点击
+});
 canvas.addEventListener('pointermove', (e) => {
   S.mouseN = { x: e.clientX / innerWidth, y: e.clientY / innerHeight };
+  if (pts.has(e.pointerId)) pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (S.mode === 'idle') return;
-  if (drag) {
+  if (pts.size >= 2) {
+    const d = pinchDist();
+    if (pinch > 0 && d > 0) S.scaleTarget = clamp(S.scaleTarget * d / pinch, 0.55, 1.8);
+    pinch = d;
+  } else if (drag) {
     const dx = e.clientX - drag.x; drag.moved += Math.abs(dx) + Math.abs(e.clientY - drag.y);
     drag.x = e.clientX; drag.y = e.clientY;
     S.rotY += dx * 0.006; S.spin = dx * 0.25;
@@ -1035,15 +1069,26 @@ canvas.addEventListener('pointermove', (e) => {
     wand(screenToWorld(e.clientX / innerWidth, e.clientY / innerHeight, 3), 0.5, false);
   }
 });
-canvas.addEventListener('pointerup', (e) => {
-  if (drag && drag.moved < 6 && S.mode !== 'idle') {
-    const p = screenToWorld(e.clientX / innerWidth, e.clientY / innerHeight, 0);
-    launchFirework(clamp(p.x, -12, 12), clamp(p.y, -2, 11));
+function pointerEnd(e) {
+  pts.delete(e.pointerId);
+  if (pts.size < 2) pinch = 0;
+  if (pts.size === 1) { const p = [...pts.values()][0]; if (drag) { drag.x = p.x; drag.y = p.y; } return; }   // 还剩一根手指：接着拖
+  if (pts.size) return;
+  if (e.type === 'pointerup' && drag && drag.moved < 6 && S.mode !== 'idle') {
+    const now = performance.now();
+    if (e.pointerType !== 'mouse' && now - lastTap < 320) { lastTap = 0; setMorph(S.morphTarget > 0.5 ? 0 : 1); }   // 触屏双击：聚合 / 散开
+    else {
+      lastTap = now;
+      const p = screenToWorld(e.clientX / innerWidth, e.clientY / innerHeight, 0);
+      launchFirework(clamp(p.x, -12, 12), clamp(p.y, -2, 11));
+    }
   }
   drag = null;
-});
+}
+canvas.addEventListener('pointerup', pointerEnd);
+canvas.addEventListener('pointercancel', pointerEnd);
 canvas.addEventListener('wheel', (e) => { S.scaleTarget = clamp(S.scaleTarget * Math.exp(-e.deltaY * 0.001), 0.55, 1.8); }, { passive: true });
-canvas.addEventListener('dblclick', () => setMorph(S.morphTarget > 0.5 ? 0 : 1));
+canvas.addEventListener('dblclick', () => { if (lastPointerType === 'mouse') setMorph(S.morphTarget > 0.5 ? 0 : 1); });
 
 addEventListener('keydown', (e) => {
   if (S.mode === 'idle') return;
@@ -1075,13 +1120,20 @@ $('#btnMusic').onclick = toggleMusic;
 $('#btnTheme').onclick = nextTheme;
 $('#btnAR').onclick = toggleAR;
 $('#btnPhoto').onclick = startCountdown;
-$('#btnHelp').onclick = () => $('#help').classList.toggle('hide');
+$('#btnHelp').onclick = () => { $('#help').classList.toggle('hide'); if (innerWidth <= 720) $('#photoPanel').classList.add('hide'); };
+if (innerWidth <= 720) $('#help').classList.add('hide');
+if (TOUCH) {
+  $('#startMouse').textContent = '只用触屏体验';
+  $('#help h3:last-of-type').textContent = '触 屏';
+  $('#help .keys').innerHTML = '拖动旋转 · 双指缩放<br>点一下放烟花 · 双击聚合/散开';
+  $('#photo .row small').textContent = '长按图片也能保存 · 张开手掌保持 1 秒关闭';
+}
 
 /* ============================================================
  * 启动
  * ============================================================ */
 function begin(mode) {
-  S.mode = mode;
+  S.mode = mode; document.body.dataset.mode = mode;
   sfx.init();
   if (S.music) sfx.startMusic();
   $('#intro').classList.add('hide');
@@ -1102,8 +1154,8 @@ $('#startCam').onclick = async () => {
     begin('camera');
   } catch (e) {
     console.error(e);
-    const msg = e.name === 'NotAllowedError' ? '摄像头权限被拒绝了，可以在地址栏允许后重试，或先用鼠标体验'
-      : e.name === 'NotFoundError' ? '没有找到摄像头，先用鼠标体验吧'
+    const msg = e.name === 'NotAllowedError' ? '摄像头权限被拒绝了，可以在浏览器设置里允许后重试，或先不开摄像头体验'
+      : e.name === 'NotFoundError' ? '没有找到摄像头，先不开摄像头体验吧'
       : '启动失败：' + (e.message || e);
     setStatus(msg, true);
     $('#startCam').disabled = $('#startMouse').disabled = false;
