@@ -173,16 +173,15 @@
     #photoPanel{top:70px;right:12px}
     #hold{top:136px}
     /* 摄像头面板：横向贴在底部，左边预览，右边手势和表情 */
-    #cam{left:10px;right:10px;bottom:10px;width:auto;padding:8px 10px}
-    #cam.show{display:grid;grid-template-columns:auto 1fr;column-gap:10px;align-items:center}
-    #preview{width:84px;height:auto;aspect-ratio:3/4;grid-row:1 / span 6}
-    .gesture{margin:0 2px 4px} .gesture .icon{width:34px;height:34px;font-size:22px}
-    .meter{grid-template-columns:52px 1fr 24px;margin:3px 2px}
+    /* 摄像头面板：手机上只留左下角一个小预览，手势和表情的读数都不显示，免得挡住圣诞树 */
+    #cam{left:10px;bottom:10px;width:auto;padding:3px;border-radius:12px}
+    #cam .gesture,#cam .meter,#cam .noface{display:none !important}
+    #preview{width:76px;height:auto;aspect-ratio:3/4;border-radius:9px}
     #hint{font-size:12.5px;white-space:normal;text-align:center;width:max-content;max-width:92vw;bottom:16px}
     #toasts{left:0;right:0;transform:none}
     .toast{font-size:14px;white-space:normal;text-align:center;max-width:88vw}
-    body[data-mode=camera] #hint{bottom:196px}
-    body[data-mode=camera] #toasts{bottom:244px}
+    body[data-mode=camera] #hint{left:98px;right:10px;bottom:12px;transform:none;width:auto;max-width:none}
+    body[data-mode=camera] #toasts{bottom:150px}
     /* 取景框放到上方正中，倒数数字让到下面 */
     #finder{right:auto;left:50%;top:150px;transform:translateX(-50%) scale(.9)}
     #finder.show{transform:translateX(-50%)}
@@ -305,6 +304,6 @@
   </div>
 </div>
 
-<script type="module" src="./main.js?v=5"></script>
+<script type="module" src="./main.js?v=6"></script>
 </body>
 </html>

@@ -48,7 +48,7 @@ function ready(key, sec) {
  * ============================================================ */
 const canvas = $('#scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-const VERSION = 'v5';
+const VERSION = 'v6';
 const TOUCH = matchMedia('(pointer:coarse)').matches;   // 手机 / 平板
 renderer.setPixelRatio(Math.min(devicePixelRatio, TOUCH ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
