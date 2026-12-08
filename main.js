@@ -536,9 +536,17 @@ const sfx = (() => {
               ['G4', 1, 'G3'], ['G4', 1], ['F4', 1], ['D4', 1], ['C4', 4, 'C3']];
   const MELODY = [...A, ...B1, ...A, ...B2];
 
+  // 手机浏览器里声音默认是锁住的：必须在用户点击 / 触摸的那一刻 resume 才会出声，
+  // 切到后台、来电、开摄像头之后还可能再被挂起，所以每次触摸都顺手解锁一次
+  function unlock() { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); }
+  for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) addEventListener(ev, unlock, true);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) unlock(); });
   function init() {
-    if (ctx) { ctx.resume(); return; }
+    if (ctx) { unlock(); return; }
+    // iPhone 的静音拨片会把网页合成的声音一起静掉；声明成“媒体播放”后就和视频、音乐一样不受拨片影响
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     ctx = new (window.AudioContext || window.webkitAudioContext)();
+    unlock();
     const comp = ctx.createDynamicsCompressor();
     comp.connect(ctx.destination);
     master = ctx.createGain(); master.gain.value = 0.55; master.connect(comp);
@@ -572,7 +580,9 @@ const sfx = (() => {
     tone(f, t, 1.6, vol); tone(f * 2, t, 0.9, vol * 0.3); tone(f * 3.01, t, 0.45, vol * 0.12);
   }
   function schedule() {
+    if (ctx.state !== 'running') return;                                        // 声音还没解锁：先不排音符
     if (ducked) { nextT = Math.max(nextT, ctx.currentTime + 0.35); return; }   // 弹奏期间旋律暂停在原处，不往下走
+    if (nextT < ctx.currentTime) nextT = ctx.currentTime + 0.12;               // 挂起后恢复：从现在接着弹，不把落下的音符一口气补上
     const m = bus();
     while (nextT < ctx.currentTime + 0.3) {
       const [n, b, bass] = MELODY[idx];
@@ -1145,6 +1155,7 @@ function begin(mode) {
     setTimeout(() => setMorph(1), 900);
   }
   if (innerWidth < 1100) $('#help').classList.add('hide');
+  setTimeout(() => { if (S.music && sfx.state().running !== 'running') toast('🔔 点一下屏幕，打开声音'); }, 1200);
 }
 $('#startCam').onclick = async () => {
   $('#startCam').disabled = $('#startMouse').disabled = true;
