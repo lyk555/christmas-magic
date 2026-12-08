@@ -48,7 +48,7 @@ function ready(key, sec) {
  * ============================================================ */
 const canvas = $('#scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-const VERSION = 'v4';
+const VERSION = 'v5';
 const TOUCH = matchMedia('(pointer:coarse)').matches;   // 手机 / 平板
 renderer.setPixelRatio(Math.min(devicePixelRatio, TOUCH ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -857,28 +857,114 @@ function fitPreview() {
   preview.width = 320; preview.height = Math.round(320 * vh / vw);
   preview.style.aspectRatio = vw + ' / ' + vh; preview.style.height = 'auto';
 }
+/* ---------- 识别模型下载：显示进度、卡住自动重试、下好的文件不重复下 ---------- */
+// 一共约 21 MB（识别库 9.5 MB + 手势模型 7.8 MB + 表情模型 3.8 MB），网络慢的手机要等一会儿，
+// 所以页面打开后就在后台开始下载，点按钮时往往已经下了一部分
+const WASM_DIR = new URL('./node_modules/@mediapipe/tasks-vision/wasm', location.href).href;
+const SIZES = { wasm: 9574032, wasmNoSimd: 9448638, hand: 7819105, face: 3758596 };
+const dl = { got: { wasm: 0, hand: 0, face: 0 }, total: SIZES.wasm + SIZES.hand + SIZES.face, stage: '', retries: 0 };
+const fileP = {};
+async function fetchBytes(key, url, tries = 3) {
+  for (let a = 1; ; a++) {
+    const ctrl = new AbortController(); let last = performance.now();
+    const dog = setInterval(() => { if (performance.now() - last > 20000) ctrl.abort(); }, 2000);   // 20 秒没收到数据就当卡住了
+    try {
+      dl.got[key] = 0;
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.body) { const b = new Uint8Array(await res.arrayBuffer()); dl.got[key] = b.length; return b; }
+      const reader = res.body.getReader(), chunks = []; let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read(); if (done) break;
+        chunks.push(value); got += value.length; dl.got[key] = got; last = performance.now();
+      }
+      const out = new Uint8Array(got); let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; }
+      return out;
+    } catch (e) {
+      dl.got[key] = 0;
+      if (a >= tries) throw Object.assign(new Error('download'), { name: 'DownloadError', cause: e });
+      dl.retries++; await new Promise((r) => setTimeout(r, 1000 * a));
+    } finally { clearInterval(dog); }
+  }
+}
+function getFile(key, url) {
+  if (!fileP[key]) { fileP[key] = fetchBytes(key, url); fileP[key].catch(() => { delete fileP[key]; }); }   // 失败了下次重新下
+  return fileP[key];
+}
+let libP = null;
+function loadVision() {
+  if (!libP) {
+    libP = (async () => {
+      dl.stage = 'lib';
+      const mod = await import('@mediapipe/tasks-vision');
+      const fileset = await mod.FilesetResolver.forVisionTasks(WASM_DIR);   // 只是判断用哪个版本的识别库，不下载
+      return { mod, fileset };
+    })();
+    libP.catch(() => { libP = null; });
+  }
+  return libP.then(async ({ mod, fileset }) => {
+    const noSimd = fileset.wasmBinaryPath.includes('nosimd');
+    dl.total = (noSimd ? SIZES.wasmNoSimd : SIZES.wasm) + SIZES.hand + SIZES.face;
+    dl.stage = 'files';
+    const [wasm, hand, face] = await Promise.all([
+      getFile('wasm', fileset.wasmBinaryPath), getFile('hand', './models/hand_landmarker.task'), getFile('face', './models/face_landmarker.task'),
+    ]);
+    if (!loadVision.wasmUrl) loadVision.wasmUrl = URL.createObjectURL(new Blob([wasm], { type: 'application/wasm' }));
+    return { mod, fileset: { ...fileset, wasmBinaryPath: loadVision.wasmUrl }, hand, face };
+  });
+}
+// 页面打开 1.5 秒后开始在后台预先下载（开了省流量模式就不预下）
+if (!navigator.connection?.saveData) setTimeout(() => loadVision().catch(() => {}), 1500);
+
+const mb = (n) => (n / 1048576).toFixed(1);
+function dlText() {
+  const got = dl.got.wasm + dl.got.hand + dl.got.face;
+  if (dl.stage !== 'files') return '正在加载识别库…';
+  return `正在下载识别模型 ${mb(got)} / ${mb(dl.total)} MB（${Math.floor(got / dl.total * 100)}%）` + (dl.retries ? ' · 网络不稳，正在重试' : '');
+}
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), ms))]);
+
+let camRun = 0;   // 每次点“开启摄像头”加一；用户中途改成触屏体验时，旧的那次启动就作废
+function stopStream() { video.srcObject?.getTracks().forEach((t) => t.stop()); video.srcObject = null; }
 async function startCamera() {
+  const run = ++camRun;
+  const alive = () => { if (run !== camRun) throw Object.assign(new Error('cancelled'), { name: 'Cancelled' }); };
   if (!navigator.mediaDevices?.getUserMedia) throw new Error(TOUCH ? '这个浏览器不让网页用摄像头，请点右上角选择“在浏览器中打开”，或先用触屏体验' : '当前浏览器不支持摄像头（请用 Chrome / Edge，并通过 https 或 localhost 打开）');
   setStatus('正在请求摄像头权限…');
   const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false });
+  if (run !== camRun) { stream.getTracks().forEach((t) => t.stop()); alive(); }
   video.srcObject = stream;
   await video.play();
   fitPreview(); video.addEventListener('resize', fitPreview);
-  setStatus('正在加载 AI 模型（手势 + 表情，约 11 MB）…');
-  const { FilesetResolver, HandLandmarker, FaceLandmarker } = await import('@mediapipe/tasks-vision');
-  const fileset = await FilesetResolver.forVisionTasks(new URL('./node_modules/@mediapipe/tasks-vision/wasm', location.href).href);
+  alive();
+
+  dl.retries = 0;   // 只提示这一次点击里发生的重试
+  const tick = setInterval(() => { if (run === camRun) setStatus(dlText()); }, 250);
+  let v;
+  try { setStatus(dlText()); v = await loadVision(); } finally { clearInterval(tick); }
+  alive();
+
+  const { mod: { HandLandmarker, FaceLandmarker }, fileset, hand, face } = v;
   const create = (delegate) => Promise.all([
     HandLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: './models/hand_landmarker.task', delegate },
+      baseOptions: { modelAssetBuffer: new Uint8Array(hand), delegate },
       runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.55, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
     }),
     FaceLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: './models/face_landmarker.task', delegate },
+      baseOptions: { modelAssetBuffer: new Uint8Array(face), delegate },
       runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true,
     }),
   ]);
-  try { [handLm, faceLm] = await create('GPU'); }
-  catch (e) { console.warn('GPU 初始化失败，改用 CPU', e); [handLm, faceLm] = await create('CPU'); }
+  // 有些手机的 GPU 初始化会一直卡着不报错，所以给它限时，超时就改用 CPU
+  setStatus('正在启动识别（GPU）…'); dl.stage = 'gpu';
+  try { [handLm, faceLm] = await withTimeout(create('GPU'), 15000); }
+  catch (e) {
+    console.warn('GPU 初始化失败，改用 CPU', e); alive();
+    setStatus('这台设备 GPU 不可用，改用 CPU 启动识别…'); dl.stage = 'cpu';
+    [handLm, faceLm] = await withTimeout(create('CPU'), 40000);
+  }
+  alive();
+  dl.stage = 'ready';
   HAND_CONNECTIONS = HandLandmarker.HAND_CONNECTIONS;
   setupAR();
 }
@@ -1196,21 +1282,28 @@ function begin(mode) {
   setTimeout(() => { if (S.music && sfx.state().running !== 'running') toast('🔔 点一下屏幕，打开声音'); }, 1200);
 }
 $('#startCam').onclick = async () => {
-  $('#startCam').disabled = $('#startMouse').disabled = true;
+  $('#startCam').disabled = true;   // 加载期间“只用触屏体验”保持可点，等不及可以先玩
   sfx.init();
   try {
     await startCamera();
     begin('camera');
   } catch (e) {
+    if (e.name === 'Cancelled') return;
     console.error(e);
+    stopStream();
     const msg = e.name === 'NotAllowedError' ? '摄像头权限被拒绝了，可以在浏览器设置里允许后重试，或先不开摄像头体验'
       : e.name === 'NotFoundError' ? '没有找到摄像头，先不开摄像头体验吧'
+      : e.name === 'DownloadError' ? '网络不太好，识别模型没下载下来。再点一次会接着下，也可以先用' + (TOUCH ? '触屏' : '鼠标') + '体验'
+      : e.name === 'TimeoutError' ? '这台设备启动识别太慢了，可以再试一次，或先用' + (TOUCH ? '触屏' : '鼠标') + '体验'
       : '启动失败：' + (e.message || e);
     setStatus(msg, true);
-    $('#startCam').disabled = $('#startMouse').disabled = false;
+    $('#startCam').disabled = false;
   }
 };
-$('#startMouse').onclick = () => begin('mouse');
+$('#startMouse').onclick = () => {
+  if ($('#startCam').disabled) { camRun++; stopStream(); $('#startCam').disabled = false; setStatus(''); }   // 正在开摄像头：取消
+  begin('mouse');
+};
 $('#ver').textContent = VERSION;
 
 // 排查用：网址后面加 ?debug 会在左上角显示声音状态，点一下那块区域会响三声测试音
@@ -1221,7 +1314,8 @@ if (new URLSearchParams(location.search).has('debug')) {
   el.onclick = () => sfx.testBeep();
   setInterval(() => {
     const d = sfx.debug();
-    el.textContent = VERSION + ' music:' + (S.music ? 'on' : 'off') + ' mode:' + S.mode + '\n' + Object.entries(d).map(([k, v]) => k + ':' + v).join(' ') + '\n点这里播放测试音';
+    const g = dl.got, dlInfo = `dl:${dl.stage || '-'} wasm:${mb(g.wasm)} hand:${mb(g.hand)} face:${mb(g.face)}/${mb(dl.total)} retry:${dl.retries}`;
+    el.textContent = VERSION + ' music:' + (S.music ? 'on' : 'off') + ' mode:' + S.mode + '\n' + Object.entries(d).map(([k, v]) => k + ':' + v).join(' ') + '\n' + dlInfo + '\n点这里播放测试音';
   }, 400);
 }
 
