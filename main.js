@@ -48,6 +48,7 @@ function ready(key, sec) {
  * ============================================================ */
 const canvas = $('#scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+const VERSION = 'v4';
 const TOUCH = matchMedia('(pointer:coarse)').matches;   // 手机 / 平板
 renderer.setPixelRatio(Math.min(devicePixelRatio, TOUCH ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -538,18 +539,48 @@ const sfx = (() => {
 
   // 手机浏览器里声音默认是锁住的：必须在用户点击 / 触摸的那一刻 resume 才会出声，
   // 切到后台、来电、开摄像头之后还可能再被挂起，所以每次触摸都顺手解锁一次
-  function unlock() { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); }
-  for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) addEventListener(ev, unlock, true);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) unlock(); });
+  const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) || new URLSearchParams(location.search).has('ios');
+  const dbg = { resume: '-', silent: '-', unlocks: 0 };
+  // iPhone 的静音拨片会把网页合成的声音整个静掉。循环播放一段无声的 <audio>，
+  // 系统就会把这个页面当成“正在播放媒体”，合成的声音也跟着走媒体通道，不再受拨片影响
+  let silent = null;
+  function makeSilent() {
+    const n = 8000, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+    const w = (o, str) => { for (let i = 0; i < str.length; i++) b[o + i] = str.charCodeAt(i); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true);
+    b.fill(128, 44);
+    const a = document.createElement('audio');
+    a.setAttribute('x-webkit-airplay', 'deny'); a.setAttribute('playsinline', ''); a.disableRemotePlayback = true;
+    a.preload = 'auto'; a.loop = true; a.src = URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+    return a;
+  }
+  // 手机浏览器里声音默认是锁住的：必须在用户点击 / 触摸的那一刻解锁才会出声，
+  // 切到后台、来电、开摄像头之后还可能再被挂起，所以每次触摸都顺手解锁一次
+  function unlock() {
+    if (!ctx) return;
+    dbg.unlocks++;
+    if (IOS && !document.hidden) {
+      if (!silent) silent = makeSilent();
+      if (silent.paused) silent.play().then(() => { dbg.silent = 'playing'; }, (e) => { dbg.silent = e.name; });
+    }
+    if (ctx.state !== 'running') {
+      ctx.resume().then(() => { dbg.resume = 'ok'; }, (e) => { dbg.resume = e.name; });
+      // 老办法：在手势里播一个空采样，有些版本的 Safari 只认这个
+      try { const src = ctx.createBufferSource(); src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate); src.connect(ctx.destination); src.start(0); } catch {}
+    }
+  }
+  for (const ev of ['pointerdown', 'touchstart', 'touchend', 'click', 'keydown']) addEventListener(ev, unlock, true);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) silent?.pause(); else unlock(); });
   function init() {
     if (ctx) { unlock(); return; }
-    // iPhone 的静音拨片会把网页合成的声音一起静掉；声明成“媒体播放”后就和视频、音乐一样不受拨片影响
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.onstatechange = () => { if (ctx.state !== 'running' && !document.hidden) dbg.resume = ctx.state; };
     unlock();
     const comp = ctx.createDynamicsCompressor();
     comp.connect(ctx.destination);
-    master = ctx.createGain(); master.gain.value = 0.55; master.connect(comp);
+    master = ctx.createGain(); master.gain.value = TOUCH ? 1.3 : 0.55; master.connect(comp);   // 手机喇叭小，整体调响
     reverb = ctx.createConvolver();
     const len = ctx.sampleRate * 2.6, buf = ctx.createBuffer(2, len, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2); }
@@ -557,7 +588,8 @@ const sfx = (() => {
     const rv = ctx.createGain(); rv.gain.value = 0.32; reverb.connect(rv); rv.connect(comp);
   }
   // 背景旋律单独走一条总线，这样弹奏音符时可以只把它压下去
-  const bus = () => { if (!musicBus) { musicBus = ctx.createGain(); musicBus.connect(master); musicBus.connect(reverb); } return musicBus; };
+  const MUSIC_VOL = TOUCH ? 1.7 : 1;
+  const bus = () => { if (!musicBus) { musicBus = ctx.createGain(); musicBus.gain.value = MUSIC_VOL; musicBus.connect(master); musicBus.connect(reverb); } return musicBus; };
   function tone(f, t, dur, vol, type = 'sine', dest = null) {
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = type; o.frequency.value = f;
@@ -599,9 +631,15 @@ const sfx = (() => {
     startMusic() { if (!ctx || musicTimer) return; nextT = ctx.currentTime + 0.2; idx = 0; musicTimer = setInterval(schedule, 60); },
     stopMusic() { clearInterval(musicTimer); musicTimer = null; },
     state() { return { ducked, musicGain: musicBus ? +musicBus.gain.value.toFixed(3) : null, noteIdx: idx, running: ctx ? ctx.state : 'none' }; },
+    debug() {
+      return { ctx: ctx ? ctx.state : 'none', time: ctx ? +ctx.currentTime.toFixed(1) : 0, rate: ctx?.sampleRate, note: idx, timer: !!musicTimer,
+        ios: IOS, session: navigator.audioSession ? navigator.audioSession.type : 'n/a', silent: silent ? (silent.paused ? 'paused' : 'playing') + '/' + dbg.silent : '-',
+        resume: dbg.resume, unlocks: dbg.unlocks };
+    },
+    testBeep() { if (!ctx) return; const t = ctx.currentTime; for (let i = 0; i < 3; i++) tone(880 * (1 + i * 0.25), t + i * 0.18, 0.5, 0.3); },
     duck(on) {
       if (!ctx || on === ducked) return; ducked = on;
-      const g = bus().gain, t = ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(on ? 0 : 1, t, on ? 0.07 : 0.3);
+      const g = bus().gain, t = ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(on ? 0 : MUSIC_VOL, t, on ? 0.07 : 0.3);
     },
     sleigh() {
       if (!on()) return; const t = ctx.currentTime;
@@ -1173,6 +1211,19 @@ $('#startCam').onclick = async () => {
   }
 };
 $('#startMouse').onclick = () => begin('mouse');
+$('#ver').textContent = VERSION;
+
+// 排查用：网址后面加 ?debug 会在左上角显示声音状态，点一下那块区域会响三声测试音
+if (new URLSearchParams(location.search).has('debug')) {
+  const el = document.createElement('pre');
+  el.style.cssText = 'position:fixed;left:6px;top:6px;z-index:99;margin:0;padding:6px 8px;font:11px/1.45 ui-monospace,Menlo,monospace;color:#9f9;background:rgba(0,0,0,.78);border-radius:6px;white-space:pre-wrap;max-width:62vw';
+  document.body.appendChild(el);
+  el.onclick = () => sfx.testBeep();
+  setInterval(() => {
+    const d = sfx.debug();
+    el.textContent = VERSION + ' music:' + (S.music ? 'on' : 'off') + ' mode:' + S.mode + '\n' + Object.entries(d).map(([k, v]) => k + ':' + v).join(' ') + '\n点这里播放测试音';
+  }, 400);
+}
 
 /* ============================================================
  * 尺寸适配
